@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { getApiBaseUrl } from "./api";
+import { playBuzzerSound, unlockBuzzerAudio } from "./buzzerAudio";
 import type { RoomSnapshot, SocketReply } from "./multiplayerTypes";
 
 interface MultiplayerPlayerProps {
@@ -16,6 +17,7 @@ export default function MultiplayerPlayer({
 }: MultiplayerPlayerProps) {
   const socketRef = useRef<Socket | null>(null);
   const playerIdRef = useRef<string | null>(null);
+  const lastBuzzedPlayerIdRef = useRef<string | null>(null);
   const roomCodeRef = useRef(initialRoomCode);
   const nameRef = useRef("");
   const [connected, setConnected] = useState(false);
@@ -61,6 +63,20 @@ export default function MultiplayerPlayer({
       );
     });
     socket.on("room:update", (snapshot: RoomSnapshot) => {
+      if (snapshot.round.status === "buzzed") {
+        const buzzedPlayerId = snapshot.round.buzzedPlayerId;
+        if (
+          buzzedPlayerId &&
+          lastBuzzedPlayerIdRef.current !== buzzedPlayerId
+        ) {
+          if (buzzedPlayerId !== playerIdRef.current) {
+            playBuzzerSound();
+          }
+          lastBuzzedPlayerIdRef.current = buzzedPlayerId;
+        }
+      } else {
+        lastBuzzedPlayerIdRef.current = null;
+      }
       setRoom(snapshot);
       if (snapshot.round.status === "solved") {
         const isWinner =
@@ -89,6 +105,7 @@ export default function MultiplayerPlayer({
 
   const joinRoom = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    unlockBuzzerAudio();
     setMessage("");
     socketRef.current?.emit(
       "room:join",
@@ -106,9 +123,14 @@ export default function MultiplayerPlayer({
   };
 
   const buzz = () => {
+    unlockBuzzerAudio();
     socketRef.current?.emit("player:buzz", (reply: SocketReply) => {
-      if (!reply.ok) setMessage(reply.error || "The buzzer is unavailable.");
-      else setMessage("");
+      if (!reply.ok) {
+        setMessage(reply.error || "The buzzer is unavailable.");
+      } else {
+        setMessage("");
+        playBuzzerSound();
+      }
     });
   };
 

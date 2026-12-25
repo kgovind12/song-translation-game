@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { getApiBaseUrl } from "./api";
+import { playBuzzerSound, unlockBuzzerAudio } from "./buzzerAudio";
 import { cancelSpeech, createLyricsUtterance } from "./speech";
 import type {
   RoomSnapshot,
@@ -25,6 +26,7 @@ interface MultiplayerHostProps {
 
 export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
   const socketRef = useRef<Socket | null>(null);
+  const lastBuzzedPlayerIdRef = useRef<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
   const [song, setSong] = useState<SongData | null>(null);
@@ -51,7 +53,21 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
         "Cannot reach the multiplayer backend. Restart it with the updated app code and try again."
       );
     });
-    socket.on("room:update", (snapshot: RoomSnapshot) => setRoom(snapshot));
+    socket.on("room:update", (snapshot: RoomSnapshot) => {
+      if (snapshot.round.status === "buzzed") {
+        const buzzedPlayerId = snapshot.round.buzzedPlayerId;
+        if (
+          buzzedPlayerId &&
+          lastBuzzedPlayerIdRef.current !== buzzedPlayerId
+        ) {
+          playBuzzerSound();
+          lastBuzzedPlayerIdRef.current = buzzedPlayerId;
+        }
+      } else {
+        lastBuzzedPlayerIdRef.current = null;
+      }
+      setRoom(snapshot);
+    });
     socket.on("host:song", (loadedSong: SongData) => {
       setSong(loadedSong);
       setVisibleStanzas(1);
@@ -76,6 +92,7 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
   }, []);
 
   const createRoom = () => {
+    unlockBuzzerAudio();
     socketRef.current?.emit("room:create", (reply: SocketReply) => {
       if (!reply.ok || !reply.snapshot) {
         setMessage(reply.error || "Could not create a room.");
@@ -87,6 +104,7 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
   };
 
   const startGame = () => {
+    unlockBuzzerAudio();
     socketRef.current?.emit(
       "host:start-game",
       (reply: SocketReply) => {
