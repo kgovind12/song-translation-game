@@ -68,249 +68,294 @@ const allowedSpellingDistance = (answer) => {
 export class GameRooms {
   rooms = new Map();
 
-  create(hostSocketId) {
+  constructor({ redis = null } = {}) {
+    this.redis = redis;
+  }
+
+  async create(hostSocketId) {
     let roomCode;
+    const hostToken = randomUUID();
+    let created = false;
     do {
       roomCode = createRoomCode();
-    } while (this.rooms.has(roomCode));
-
-    const room = {
-      code: roomCode,
-      hostSocketId,
-      status: "lobby",
-      fromLang: null,
-      toLang: null,
-      players: [],
-      round: {
-        status: "idle",
-        artist: null,
-        track: null,
-        translated: null,
-        buzzedPlayerId: null,
-        solvedByPlayerId: null,
-      },
-    };
-
-    this.rooms.set(roomCode, room);
-    return this.snapshot(roomCode);
-  }
-
-  join({ code, name, socketId, playerId }) {
-    const roomCode = String(code || "").trim().toUpperCase();
-    const room = this.rooms.get(roomCode);
-    if (!room) {
-      throw new Error("That room code was not found.");
-    }
-
-    if (playerId) {
-      const existingPlayer = room.players.find((player) => player.id === playerId);
-      if (existingPlayer) {
-        if (existingPlayer.online) {
-          throw new Error("That player is already connected.");
+      if (this.redis) {
+        created = (await this.redis.set(
+          this.#roomKey(roomCode),
+          JSON.stringify(this.#newRoom(roomCode, hostSocketId, hostToken)),
+          { NX: true, EX: 14400 }
+        )) === "OK";
+      } else {
+        created = !this.rooms.has(roomCode);
+        if (created) {
+          this.rooms.set(
+            roomCode,
+            this.#newRoom(roomCode, hostSocketId, hostToken)
+          );
         }
-
-        existingPlayer.online = true;
-        existingPlayer.socketId = socketId;
-        return { playerId: existingPlayer.id, snapshot: this.snapshot(roomCode) };
       }
-    }
+    } while (!created);
 
-    if (room.status !== "lobby") {
-      throw new Error("This game has already started.");
-    }
-
-    const playerName = String(name || "").trim();
-    if (!playerName || playerName.length > 24) {
-      throw new Error("Enter a name between 1 and 24 characters.");
-    }
-
-    const player = {
-      id: randomUUID(),
-      name: playerName,
-      socketId,
-      online: true,
-      score: 0,
-    };
-    room.players.push(player);
-
-    return { playerId: player.id, snapshot: this.snapshot(roomCode) };
+    return { snapshot: await this.snapshot(roomCode), hostToken };
   }
 
-  startGame({ code, hostSocketId }) {
-    const room = this.#requireHost(code, hostSocketId);
-    if (room.status !== "lobby") {
-      throw new Error("The game has already started.");
-    }
-    if (room.players.length === 0) {
-      throw new Error("At least one player must join before starting.");
-    }
-    room.status = "playing";
-    return this.snapshot(room.code);
+  async join({ code, name, socketId, playerId }) {
+    const roomCode = String(code || "").trim().toUpperCase();
+    return this.#mutate(roomCode, (room) => {
+      if (playerId) {
+        const existingPlayer = room.players.find((player) => player.id === playerId);
+        if (existingPlayer) {
+          existingPlayer.online = true;
+          existingPlayer.socketId = socketId;
+          return {
+            playerId: existingPlayer.id,
+            snapshot: this.#snapshot(room),
+          };
+        }
+      }
+
+      if (room.status !== "lobby") {
+        throw new Error("This game has already started.");
+      }
+
+      const playerName = String(name || "").trim();
+      if (!playerName || playerName.length > 24) {
+        throw new Error("Enter a name between 1 and 24 characters.");
+      }
+
+      const player = {
+        id: randomUUID(),
+        name: playerName,
+        socketId,
+        online: true,
+        score: 0,
+      };
+      room.players.push(player);
+
+      return { playerId: player.id, snapshot: this.#snapshot(room) };
+    });
   }
 
-  beginSong({ code, hostSocketId, fromLang, toLang }) {
-    const room = this.#requireHost(code, hostSocketId);
-    if (room.status !== "playing") {
-      throw new Error("Start the game before loading a song.");
-    }
-    if (!["idle", "solved", "error"].includes(room.round.status)) {
-      throw new Error("Finish the current round before loading another song.");
-    }
-    this.#validateLanguages(fromLang, toLang);
-
-    room.fromLang = fromLang;
-    room.toLang = toLang;
-    room.round = {
-      status: "loading",
-      artist: null,
-      track: null,
-      translated: null,
-      buzzedPlayerId: null,
-      solvedByPlayerId: null,
-    };
-    return { fromLang, toLang };
+  async rejoinHost({ code, hostToken, socketId }) {
+    return this.#mutate(code, (room) => {
+      if (!hostToken || room.hostToken !== hostToken) {
+        throw new Error("This host session could not be restored.");
+      }
+      room.hostSocketId = socketId;
+      return {
+        snapshot: this.#snapshot(room),
+        song:
+          room.round.track && room.round.translated
+            ? {
+                artist: room.round.artist,
+                track: room.round.track,
+                translated: room.round.translated,
+              }
+            : null,
+      };
+    });
   }
 
-  setSong(code, hostSocketId, song) {
-    const room = this.#requireHost(code, hostSocketId);
-    if (room.round.status !== "loading") {
-      throw new Error("There is no song request in progress.");
-    }
-    if (!song?.artist || !song?.track || !song?.translated) {
-      throw new Error("The song response was incomplete.");
-    }
-
-    room.round = {
-      status: "ready",
-      artist: song.artist,
-      track: song.track,
-      translated: song.translated,
-      buzzedPlayerId: null,
-      solvedByPlayerId: null,
-    };
-    return this.snapshot(room.code);
+  async leaveHost({ code, hostSocketId }) {
+    return this.#mutate(
+      code,
+      (room) => {
+        this.#requireHost(room, hostSocketId);
+        return true;
+      },
+      { deleteRoom: true }
+    );
   }
 
-  failSong(code, hostSocketId) {
-    const room = this.#requireHost(code, hostSocketId);
-    if (room.round.status === "loading") {
+  async startGame({ code, hostSocketId }) {
+    return this.#mutate(code, (room) => {
+      this.#requireHost(room, hostSocketId);
+      if (room.status !== "lobby") {
+        throw new Error("The game has already started.");
+      }
+      if (room.players.length === 0) {
+        throw new Error("At least one player must join before starting.");
+      }
+      room.status = "playing";
+      return this.#snapshot(room);
+    });
+  }
+
+  async beginSong({ code, hostSocketId, fromLang, toLang }) {
+    return this.#mutate(code, (room) => {
+      this.#requireHost(room, hostSocketId);
+      if (room.status !== "playing") {
+        throw new Error("Start the game before loading a song.");
+      }
+      if (!["idle", "solved", "error"].includes(room.round.status)) {
+        throw new Error("Finish the current round before loading another song.");
+      }
+      this.#validateLanguages(fromLang, toLang);
+
+      room.fromLang = fromLang;
+      room.toLang = toLang;
       room.round = {
-        status: "error",
+        status: "loading",
         artist: null,
         track: null,
         translated: null,
         buzzedPlayerId: null,
         solvedByPlayerId: null,
       };
-    }
-    return this.snapshot(room.code);
+      return { fromLang, toLang };
+    });
   }
 
-  buzz({ code, playerId, socketId }) {
-    const room = this.#requirePlayer(code, playerId, socketId);
-    if (room.status !== "playing" || room.round.status !== "ready") {
-      throw new Error("The buzzer is not available right now.");
-    }
-
-    room.round.status = "buzzed";
-    room.round.buzzedPlayerId = playerId;
-    return this.snapshot(room.code);
-  }
-
-  submitGuess({ code, playerId, socketId, guess }) {
-    const room = this.#requirePlayer(code, playerId, socketId);
-    if (
-      room.round.status !== "buzzed" ||
-      room.round.buzzedPlayerId !== playerId
-    ) {
-      throw new Error("You need to buzz in before submitting an answer.");
-    }
-
-    const normalizedGuess = normalizeAnswer(String(guess || ""));
-    if (!normalizedGuess) {
-      throw new Error("Enter an answer before submitting.");
-    }
-
-    const player = room.players.find((item) => item.id === playerId);
-    const answerOptions = [
-      {
-        normalized: normalizeAnswer(room.round.track),
-        display: room.round.track,
-      },
-      {
-        normalized: normalizeAnswer(
-          `${room.round.artist} ${room.round.track}`
-        ),
-        display: `${room.round.artist} - ${room.round.track}`,
-      },
-    ];
-    const exactAnswer = answerOptions.find(
-      (answer) => normalizedGuess === answer.normalized
-    );
-    const correctedAnswer = exactAnswer
-      ? null
-      : answerOptions.find((answer) => {
-          const maxDistance = allowedSpellingDistance(answer.normalized);
-          if (maxDistance === 0) return false;
-          const distance = spellingDistance(
-            normalizedGuess,
-            answer.normalized,
-            maxDistance
-          );
-          return distance > 0 && distance <= maxDistance;
-        });
-    const isCorrect = Boolean(exactAnswer || correctedAnswer);
-
-    if (!isCorrect) {
-      room.round.status = "ready";
-      room.round.buzzedPlayerId = null;
-      return { correct: false, snapshot: this.snapshot(room.code) };
-    }
-
-    player.score += 1;
-    room.round.status = "solved";
-    room.round.solvedByPlayerId = playerId;
-    room.round.buzzedPlayerId = null;
-    return {
-      correct: true,
-      correctedAnswer: correctedAnswer?.display,
-      snapshot: this.snapshot(room.code),
-    };
-  }
-
-  disconnect(socketId) {
-    const updatedRooms = [];
-    const closedRooms = [];
-
-    for (const [roomCode, room] of this.rooms) {
-      if (room.hostSocketId === socketId) {
-        this.rooms.delete(roomCode);
-        closedRooms.push(roomCode);
-        continue;
+  async setSong(code, hostSocketId, song) {
+    return this.#mutate(code, (room) => {
+      this.#requireHost(room, hostSocketId);
+      if (room.round.status !== "loading") {
+        throw new Error("There is no song request in progress.");
+      }
+      if (!song?.artist || !song?.track || !song?.translated) {
+        throw new Error("The song response was incomplete.");
       }
 
-      const player = room.players.find((item) => item.socketId === socketId);
-      if (!player) continue;
+      room.round = {
+        status: "ready",
+        artist: song.artist,
+        track: song.track,
+        translated: song.translated,
+        buzzedPlayerId: null,
+        solvedByPlayerId: null,
+      };
+      return this.#snapshot(room);
+    });
+  }
 
-      player.online = false;
-      player.socketId = null;
+  async failSong(code, hostSocketId) {
+    return this.#mutate(code, (room) => {
+      this.#requireHost(room, hostSocketId);
+      if (room.round.status === "loading") {
+        room.round = {
+          status: "error",
+          artist: null,
+          track: null,
+          translated: null,
+          buzzedPlayerId: null,
+          solvedByPlayerId: null,
+        };
+      }
+      return this.#snapshot(room);
+    });
+  }
+
+  async buzz({ code, playerId, socketId }) {
+    return this.#mutate(code, (room) => {
+      this.#requirePlayer(room, playerId, socketId);
+      if (room.status !== "playing" || room.round.status !== "ready") {
+        throw new Error("The buzzer is not available right now.");
+      }
+
+      room.round.status = "buzzed";
+      room.round.buzzedPlayerId = playerId;
+      return this.#snapshot(room);
+    });
+  }
+
+  async submitGuess({ code, playerId, socketId, guess }) {
+    return this.#mutate(code, (room) => {
+      this.#requirePlayer(room, playerId, socketId);
       if (
-        room.round.status === "buzzed" &&
-        room.round.buzzedPlayerId === player.id
+        room.round.status !== "buzzed" ||
+        room.round.buzzedPlayerId !== playerId
       ) {
+        throw new Error("You need to buzz in before submitting an answer.");
+      }
+
+      const normalizedGuess = normalizeAnswer(String(guess || ""));
+      if (!normalizedGuess) {
+        throw new Error("Enter an answer before submitting.");
+      }
+
+      const player = room.players.find((item) => item.id === playerId);
+      const answerOptions = [
+        {
+          normalized: normalizeAnswer(room.round.track),
+          display: room.round.track,
+        },
+        {
+          normalized: normalizeAnswer(
+            `${room.round.artist} ${room.round.track}`
+          ),
+          display: `${room.round.artist} - ${room.round.track}`,
+        },
+      ];
+      const exactAnswer = answerOptions.find(
+        (answer) => normalizedGuess === answer.normalized
+      );
+      const correctedAnswer = exactAnswer
+        ? null
+        : answerOptions.find((answer) => {
+            const maxDistance = allowedSpellingDistance(answer.normalized);
+            if (maxDistance === 0) return false;
+            const distance = spellingDistance(
+              normalizedGuess,
+              answer.normalized,
+              maxDistance
+            );
+            return distance > 0 && distance <= maxDistance;
+          });
+      const isCorrect = Boolean(exactAnswer || correctedAnswer);
+
+      if (!isCorrect) {
         room.round.status = "ready";
         room.round.buzzedPlayerId = null;
+        return { correct: false, snapshot: this.#snapshot(room) };
       }
-      updatedRooms.push(roomCode);
-    }
 
-    return { updatedRooms, closedRooms };
+      player.score += 1;
+      room.round.status = "solved";
+      room.round.solvedByPlayerId = playerId;
+      room.round.buzzedPlayerId = null;
+      return {
+        correct: true,
+        correctedAnswer: correctedAnswer?.display,
+        snapshot: this.#snapshot(room),
+      };
+    });
   }
 
-  snapshot(code) {
-    const room = this.rooms.get(code);
+  async disconnect({ code, socketId, role }) {
+    const result = await this.#mutate(
+      code,
+      (room) => {
+        if (role === "host" && room.hostSocketId === socketId) {
+          room.hostSocketId = null;
+          return { updatedRooms: [room.code], closedRooms: [] };
+        }
+
+        const player = room.players.find((item) => item.socketId === socketId);
+        if (!player) return { updatedRooms: [], closedRooms: [] };
+
+        player.online = false;
+        player.socketId = null;
+        if (
+          room.round.status === "buzzed" &&
+          room.round.buzzedPlayerId === player.id
+        ) {
+          room.round.status = "ready";
+          room.round.buzzedPlayerId = null;
+        }
+        return { updatedRooms: [room.code], closedRooms: [] };
+      },
+      { allowMissing: true }
+    );
+    return result || { updatedRooms: [], closedRooms: [] };
+  }
+
+  async snapshot(code) {
+    const room = await this.#getRoom(code);
     if (!room) return null;
 
+    return this.#snapshot(room);
+  }
+
+  #snapshot(room) {
     const buzzedPlayer = room.players.find(
       (player) => player.id === room.round.buzzedPlayerId
     );
@@ -339,21 +384,105 @@ export class GameRooms {
     };
   }
 
-  #requireHost(code, socketId) {
-    const room = this.rooms.get(code);
-    if (!room || room.hostSocketId !== socketId) {
-      throw new Error("Only the host can control this game.");
-    }
-    return room;
+  #newRoom(code, hostSocketId, hostToken) {
+    return {
+      code,
+      hostSocketId,
+      hostToken,
+      status: "lobby",
+      fromLang: null,
+      toLang: null,
+      players: [],
+      round: {
+        status: "idle",
+        artist: null,
+        track: null,
+        translated: null,
+        buzzedPlayerId: null,
+        solvedByPlayerId: null,
+      },
+    };
   }
 
-  #requirePlayer(code, playerId, socketId) {
-    const room = this.rooms.get(code);
-    const player = room?.players.find((item) => item.id === playerId);
+  #requireHost(room, socketId) {
+    if (room.hostSocketId !== socketId) {
+      throw new Error("Only the host can control this game.");
+    }
+  }
+
+  #requirePlayer(room, playerId, socketId) {
+    const player = room.players.find((item) => item.id === playerId);
     if (!player || !player.online || player.socketId !== socketId) {
       throw new Error("Rejoin the room before playing.");
     }
-    return room;
+  }
+
+  async #getRoom(code) {
+    if (this.redis) {
+      const data = await this.redis.get(this.#roomKey(code));
+      return data ? JSON.parse(data) : null;
+    }
+    return this.rooms.get(code) ?? null;
+  }
+
+  async #mutate(
+    code,
+    action,
+    { allowMissing = false, deleteRoom = false } = {}
+  ) {
+    if (!this.redis) {
+      const room = this.rooms.get(code);
+      if (!room) {
+        if (allowMissing) return null;
+        throw new Error("That room code was not found.");
+      }
+      const result = action(room);
+      if (deleteRoom) this.rooms.delete(code);
+      return result;
+    }
+
+    const roomKey = this.#roomKey(code);
+    const lockKey = `${roomKey}:lock`;
+    const token = randomUUID();
+    let acquired = false;
+
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      if (
+        (await this.redis.set(lockKey, token, { NX: true, PX: 30000 })) ===
+        "OK"
+      ) {
+        acquired = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (!acquired) {
+      throw new Error("The room is busy. Please try again.");
+    }
+
+    try {
+      const room = await this.#getRoom(code);
+      if (!room) {
+        if (allowMissing) return null;
+        throw new Error("That room code was not found.");
+      }
+      const result = action(room);
+      if (deleteRoom) {
+        await this.redis.del(roomKey);
+      } else {
+        await this.redis.set(roomKey, JSON.stringify(room), { EX: 14400 });
+      }
+      return result;
+    } finally {
+      await this.redis.eval(
+        "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+        { keys: [lockKey], arguments: [token] }
+      );
+    }
+  }
+
+  #roomKey(code) {
+    return `strofi:room:${code}`;
   }
 
   #validateLanguages(fromLang, toLang) {

@@ -2,38 +2,67 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GameRooms } from "./gameRooms.js";
 
-const createPlayingRoom = (rooms, track = "Example Song") => {
+const createRedisStore = () => {
+  const values = new Map();
+  return {
+    async get(key) {
+      return values.get(key) ?? null;
+    },
+    async set(key, value, options = {}) {
+      if (options.NX && values.has(key)) return null;
+      values.set(key, value);
+      return "OK";
+    },
+    async del(key) {
+      return values.delete(key) ? 1 : 0;
+    },
+    async eval(_script, { keys, arguments: args }) {
+      if (values.get(keys[0]) === args[0]) {
+        values.delete(keys[0]);
+        return 1;
+      }
+      return 0;
+    },
+  };
+};
+
+const createPlayingRoom = async (rooms, track = "Example Song") => {
   const hostSocketId = "host-socket";
-  const host = rooms.create(hostSocketId);
-  const player = rooms.join({
+  const { snapshot: host, hostToken } = await rooms.create(hostSocketId);
+  const player = await rooms.join({
     code: host.code,
     name: "Player One",
     socketId: "player-one-socket",
   });
-  rooms.startGame({
+  await rooms.startGame({
     code: host.code,
     hostSocketId,
   });
-  rooms.beginSong({
+  await rooms.beginSong({
     code: host.code,
     hostSocketId,
     fromLang: "hi",
     toLang: "en",
   });
-  rooms.setSong(host.code, hostSocketId, {
+  await rooms.setSong(host.code, hostSocketId, {
     artist: "Example Artist",
     track,
     translated: "Translated lyrics",
   });
 
-  return { code: host.code, hostSocketId, playerId: player.playerId };
+  return {
+    code: host.code,
+    hostSocketId,
+    hostToken,
+    playerId: player.playerId,
+  };
 };
 
-test("requires a player before the host can start a room", () => {
+test("requires a player before the host can start a room", async () => {
   const rooms = new GameRooms();
-  const host = rooms.create("host-socket");
+  const { snapshot: host } = await rooms.create("host-socket");
 
-  assert.throws(
+  await assert.rejects(
     () =>
       rooms.startGame({
         code: host.code,
@@ -43,12 +72,12 @@ test("requires a player before the host can start a room", () => {
   );
 });
 
-test("a wrong guess releases the buzzer and a correct guess ends the round", () => {
+test("a wrong guess releases the buzzer and a correct guess ends the round", async () => {
   const rooms = new GameRooms();
-  const { code, playerId } = createPlayingRoom(rooms);
+  const { code, playerId } = await createPlayingRoom(rooms);
 
-  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
-  const wrongGuess = rooms.submitGuess({
+  await rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const wrongGuess = await rooms.submitGuess({
     code,
     playerId,
     socketId: "player-one-socket",
@@ -58,8 +87,8 @@ test("a wrong guess releases the buzzer and a correct guess ends the round", () 
   assert.equal(wrongGuess.correct, false);
   assert.equal(wrongGuess.snapshot.round.status, "ready");
 
-  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
-  const correctGuess = rooms.submitGuess({
+  await rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const correctGuess = await rooms.submitGuess({
     code,
     playerId,
     socketId: "player-one-socket",
@@ -71,12 +100,12 @@ test("a wrong guess releases the buzzer and a correct guess ends the round", () 
   assert.equal(correctGuess.snapshot.players[0].score, 1);
 });
 
-test("a small spelling mistake is corrected and earns the point", () => {
+test("a small spelling mistake is corrected and earns the point", async () => {
   const rooms = new GameRooms();
-  const { code, playerId } = createPlayingRoom(rooms);
+  const { code, playerId } = await createPlayingRoom(rooms);
 
-  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
-  const result = rooms.submitGuess({
+  await rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const result = await rooms.submitGuess({
     code,
     playerId,
     socketId: "player-one-socket",
@@ -88,12 +117,12 @@ test("a small spelling mistake is corrected and earns the point", () => {
   assert.equal(result.snapshot.players[0].score, 1);
 });
 
-test("a typo in a very short title is not accepted", () => {
+test("a typo in a very short title is not accepted", async () => {
   const rooms = new GameRooms();
-  const { code, playerId } = createPlayingRoom(rooms, "Cat");
+  const { code, playerId } = await createPlayingRoom(rooms, "Cat");
 
-  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
-  const result = rooms.submitGuess({
+  await rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const result = await rooms.submitGuess({
     code,
     playerId,
     socketId: "player-one-socket",
@@ -104,12 +133,12 @@ test("a typo in a very short title is not accepted", () => {
   assert.equal(result.snapshot.players[0].score, 0);
 });
 
-test("an adjacent letter swap is treated as a spelling mistake", () => {
+test("an adjacent letter swap is treated as a spelling mistake", async () => {
   const rooms = new GameRooms();
-  const { code, playerId } = createPlayingRoom(rooms, "Song");
+  const { code, playerId } = await createPlayingRoom(rooms, "Song");
 
-  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
-  const result = rooms.submitGuess({
+  await rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const result = await rooms.submitGuess({
     code,
     playerId,
     socketId: "player-one-socket",
@@ -120,51 +149,51 @@ test("an adjacent letter swap is treated as a spelling mistake", () => {
   assert.equal(result.correctedAnswer, "Song");
 });
 
-test("the public room snapshot does not contain the answer or lyrics", () => {
+test("the public room snapshot does not contain the answer or lyrics", async () => {
   const rooms = new GameRooms();
-  const { code } = createPlayingRoom(rooms);
-  const snapshot = rooms.snapshot(code);
+  const { code } = await createPlayingRoom(rooms);
+  const snapshot = await rooms.snapshot(code);
 
   assert.equal("artist" in snapshot.round, false);
   assert.equal("track" in snapshot.round, false);
   assert.equal("translated" in snapshot.round, false);
 });
 
-test("only one player can claim a ready buzzer", () => {
+test("only one player can claim a ready buzzer", async () => {
   const rooms = new GameRooms();
-  const host = rooms.create("host-socket");
-  const firstPlayer = rooms.join({
+  const { snapshot: host } = await rooms.create("host-socket");
+  const firstPlayer = await rooms.join({
     code: host.code,
     name: "First",
     socketId: "first-socket",
   });
-  const secondPlayer = rooms.join({
+  const secondPlayer = await rooms.join({
     code: host.code,
     name: "Second",
     socketId: "second-socket",
   });
-  rooms.startGame({
+  await rooms.startGame({
     code: host.code,
     hostSocketId: "host-socket",
   });
-  rooms.beginSong({
+  await rooms.beginSong({
     code: host.code,
     hostSocketId: "host-socket",
     fromLang: "hi",
     toLang: "en",
   });
-  rooms.setSong(host.code, "host-socket", {
+  await rooms.setSong(host.code, "host-socket", {
     artist: "Example Artist",
     track: "Example Song",
     translated: "Translated lyrics",
   });
 
-  rooms.buzz({
+  await rooms.buzz({
     code: host.code,
     playerId: firstPlayer.playerId,
     socketId: "first-socket",
   });
-  assert.throws(
+  await assert.rejects(
     () =>
       rooms.buzz({
         code: host.code,
@@ -175,22 +204,22 @@ test("only one player can claim a ready buzzer", () => {
   );
 });
 
-test("host can choose new languages for each song", () => {
+test("host can choose new languages for each song", async () => {
   const rooms = new GameRooms();
-  const { code, hostSocketId, playerId } = createPlayingRoom(rooms);
-  const firstSongLanguages = rooms.snapshot(code);
+  const { code, hostSocketId, playerId } = await createPlayingRoom(rooms);
+  const firstSongLanguages = await rooms.snapshot(code);
   assert.equal(firstSongLanguages.fromLang, "hi");
   assert.equal(firstSongLanguages.toLang, "en");
 
-  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
-  rooms.submitGuess({
+  await rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  await rooms.submitGuess({
     code,
     playerId,
     socketId: "player-one-socket",
     guess: "Example Song",
   });
   assert.deepEqual(
-    rooms.beginSong({
+    await rooms.beginSong({
       code,
       hostSocketId,
       fromLang: "es",
@@ -201,6 +230,88 @@ test("host can choose new languages for each song", () => {
       toLang: "fr",
     }
   );
-  assert.equal(rooms.snapshot(code).fromLang, "es");
-  assert.equal(rooms.snapshot(code).toLang, "fr");
+  const changedLanguages = await rooms.snapshot(code);
+  assert.equal(changedLanguages.fromLang, "es");
+  assert.equal(changedLanguages.toLang, "fr");
+});
+
+test("room state is shared between GameRooms instances using Redis", async () => {
+  const redis = createRedisStore();
+  const hostRooms = new GameRooms({ redis });
+  const playerRooms = new GameRooms({ redis });
+  const { snapshot: host } = await hostRooms.create("host-socket");
+  const joined = await playerRooms.join({
+    code: host.code,
+    name: "Player Two",
+    socketId: "player-two-socket",
+  });
+
+  assert.equal(joined.snapshot.players[0].name, "Player Two");
+  assert.equal((await hostRooms.snapshot(host.code)).players.length, 1);
+});
+
+test("Redis room locking allows only one player to claim the buzzer", async () => {
+  const redis = createRedisStore();
+  const firstRooms = new GameRooms({ redis });
+  const secondRooms = new GameRooms({ redis });
+  const hostSocketId = "host-socket";
+  const { snapshot: host } = await firstRooms.create(hostSocketId);
+  const firstPlayer = await firstRooms.join({
+    code: host.code,
+    name: "First",
+    socketId: "first-socket",
+  });
+  const secondPlayer = await secondRooms.join({
+    code: host.code,
+    name: "Second",
+    socketId: "second-socket",
+  });
+  await firstRooms.startGame({ code: host.code, hostSocketId });
+  await firstRooms.beginSong({
+    code: host.code,
+    hostSocketId,
+    fromLang: "hi",
+    toLang: "en",
+  });
+  await firstRooms.setSong(host.code, hostSocketId, {
+    artist: "Example Artist",
+    track: "Example Song",
+    translated: "Translated lyrics",
+  });
+
+  const results = await Promise.allSettled([
+    firstRooms.buzz({
+      code: host.code,
+      playerId: firstPlayer.playerId,
+      socketId: "first-socket",
+    }),
+    secondRooms.buzz({
+      code: host.code,
+      playerId: secondPlayer.playerId,
+      socketId: "second-socket",
+    }),
+  ]);
+
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+});
+
+test("host can restore a room after a socket disconnect", async () => {
+  const rooms = new GameRooms();
+  const { code, hostSocketId, hostToken } = await createPlayingRoom(rooms);
+
+  await rooms.disconnect({
+    code,
+    socketId: hostSocketId,
+    role: "host",
+  });
+  const restored = await rooms.rejoinHost({
+    code,
+    hostToken,
+    socketId: "reconnected-host",
+  });
+
+  assert.equal(restored.snapshot.code, code);
+  assert.equal(restored.song.track, "Example Song");
+  assert.equal(restored.snapshot.round.status, "ready");
 });

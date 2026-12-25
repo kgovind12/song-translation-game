@@ -25,6 +25,8 @@ interface MultiplayerHostProps {
   onBack: () => void;
 }
 
+const HOST_SESSION_KEY = "strofi:host-session";
+
 export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
   const socketRef = useRef<Socket | null>(null);
   const lastBuzzedPlayerIdRef = useRef<string | null>(null);
@@ -41,11 +43,44 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
   const [speechError, setSpeechError] = useState("");
 
   useEffect(() => {
-    const socket = io(getApiBaseUrl());
+    const socket = io(getApiBaseUrl(), {
+      path: "/api/socket-io/socket.io",
+      transports: ["websocket"],
+    });
     socketRef.current = socket;
     socket.on("connect", () => {
       setConnected(true);
       setMessage("");
+      const savedSession = window.localStorage.getItem(HOST_SESSION_KEY);
+      if (!savedSession) return;
+
+      try {
+        const session = JSON.parse(savedSession) as {
+          code?: string;
+          hostToken?: string;
+        };
+        if (!session.code || !session.hostToken) {
+          window.localStorage.removeItem(HOST_SESSION_KEY);
+          return;
+        }
+        socket.emit(
+          "host:rejoin",
+          session,
+          (reply: SocketReply) => {
+            if (!reply.ok || !reply.snapshot) {
+              window.localStorage.removeItem(HOST_SESSION_KEY);
+              setMessage(reply.error || "Could not restore the host session.");
+              return;
+            }
+            setRoom(reply.snapshot);
+            setSong(reply.song || null);
+            setVisibleStanzas(1);
+          }
+        );
+      } catch {
+        window.localStorage.removeItem(HOST_SESSION_KEY);
+        setMessage("The saved host session could not be read.");
+      }
     });
     socket.on("disconnect", () => setConnected(false));
     socket.on("connect_error", () => {
@@ -82,6 +117,7 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
     socket.on("room:closed", ({ message: errorMessage }: { message: string }) => {
       setRoom(null);
       setSong(null);
+      window.localStorage.removeItem(HOST_SESSION_KEY);
       setMessage(errorMessage);
     });
 
@@ -99,9 +135,27 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
         setMessage(reply.error || "Could not create a room.");
         return;
       }
+      if (!reply.hostToken) {
+        setMessage("The server did not create a secure host session.");
+        return;
+      }
+      window.localStorage.setItem(
+        HOST_SESSION_KEY,
+        JSON.stringify({ code: reply.snapshot.code, hostToken: reply.hostToken })
+      );
       setRoom(reply.snapshot);
       setMessage("");
     });
+  };
+
+  const leaveGame = () => {
+    window.localStorage.removeItem(HOST_SESSION_KEY);
+    const socket = socketRef.current;
+    if (room && socket?.connected) {
+      socket.emit("host:leave", onBack);
+    } else {
+      onBack();
+    }
   };
 
   const startGame = () => {
@@ -223,7 +277,7 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
       </div>
       <div className="mx-auto max-w-3xl">
         <button
-          onClick={onBack}
+          onClick={leaveGame}
           className="mb-6 text-sm text-gray-400 hover:text-white"
         >
           ← Game modes

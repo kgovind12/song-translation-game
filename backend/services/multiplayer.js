@@ -12,30 +12,66 @@ const respondWithError = (acknowledge, error) => {
   });
 };
 
-export const attachMultiplayer = (io) => {
-  const rooms = new GameRooms();
+export const attachMultiplayer = (io, { redis = null } = {}) => {
+  const rooms = new GameRooms({ redis });
 
-  const publishRoom = (roomCode) => {
-    const snapshot = rooms.snapshot(roomCode);
+  const publishRoom = async (roomCode) => {
+    const snapshot = await rooms.snapshot(roomCode);
     if (snapshot) io.to(roomCode).emit("room:update", snapshot);
   };
 
   io.on("connection", (socket) => {
-    socket.on("room:create", (acknowledge) => {
+    socket.on("room:create", async (acknowledge) => {
       try {
-        const snapshot = rooms.create(socket.id);
+        const { snapshot, hostToken } = await rooms.create(socket.id);
         socket.data.role = "host";
         socket.data.roomCode = snapshot.code;
-        socket.join(snapshot.code);
-        respond(acknowledge, { ok: true, snapshot });
+        socket.data.hostToken = hostToken;
+        await socket.join(snapshot.code);
+        respond(acknowledge, { ok: true, snapshot, hostToken });
       } catch (error) {
         respondWithError(acknowledge, error);
       }
     });
 
-    socket.on("room:join", (payload, acknowledge) => {
+    socket.on("host:rejoin", async (payload, acknowledge) => {
       try {
-        const result = rooms.join({
+        const result = await rooms.rejoinHost({
+          code: payload?.code,
+          hostToken: payload?.hostToken,
+          socketId: socket.id,
+        });
+        socket.data.role = "host";
+        socket.data.roomCode = result.snapshot.code;
+        socket.data.hostToken = payload.hostToken;
+        await socket.join(result.snapshot.code);
+        respond(acknowledge, { ok: true, ...result });
+        await publishRoom(result.snapshot.code);
+      } catch (error) {
+        respondWithError(acknowledge, error);
+      }
+    });
+
+    socket.on("host:leave", async (acknowledge) => {
+      try {
+        if (socket.data.role !== "host") {
+          throw new Error("Only the host can close this game.");
+        }
+        const code = socket.data.roomCode;
+        await rooms.leaveHost({ code, hostSocketId: socket.id });
+        io.to(code).emit("room:closed", {
+          message: "The host left the game.",
+        });
+        socket.data.role = null;
+        respond(acknowledge, { ok: true });
+      } catch (error) {
+        respondWithError(acknowledge, error);
+      }
+    });
+
+    socket.on("room:join", async (payload, acknowledge) => {
+      try {
+        const result = await rooms.join({
           code: payload?.code,
           name: payload?.name,
           playerId: payload?.playerId,
@@ -44,25 +80,25 @@ export const attachMultiplayer = (io) => {
         socket.data.role = "player";
         socket.data.roomCode = result.snapshot.code;
         socket.data.playerId = result.playerId;
-        socket.join(result.snapshot.code);
+        await socket.join(result.snapshot.code);
         respond(acknowledge, { ok: true, ...result });
-        publishRoom(result.snapshot.code);
+        await publishRoom(result.snapshot.code);
       } catch (error) {
         respondWithError(acknowledge, error);
       }
     });
 
-    socket.on("host:start-game", (acknowledge) => {
+    socket.on("host:start-game", async (acknowledge) => {
       try {
         if (socket.data.role !== "host") {
           throw new Error("Only the host can start the game.");
         }
-        const snapshot = rooms.startGame({
+        const snapshot = await rooms.startGame({
           code: socket.data.roomCode,
           hostSocketId: socket.id,
         });
         respond(acknowledge, { ok: true, snapshot });
-        publishRoom(snapshot.code);
+        await publishRoom(snapshot.code);
       } catch (error) {
         respondWithError(acknowledge, error);
       }
@@ -74,25 +110,25 @@ export const attachMultiplayer = (io) => {
           throw new Error("Only the host can load a song.");
         }
         const code = socket.data.roomCode;
-        const { fromLang, toLang } = rooms.beginSong({
+        const { fromLang, toLang } = await rooms.beginSong({
           code,
           hostSocketId: socket.id,
           fromLang: payload?.fromLang,
           toLang: payload?.toLang,
         });
         respond(acknowledge, { ok: true });
-        publishRoom(code);
+        await publishRoom(code);
 
         try {
           const song = await getTranslatedSong(fromLang, toLang);
           if (!socket.connected) return;
-          const snapshot = rooms.setSong(code, socket.id, song);
+          const snapshot = await rooms.setSong(code, socket.id, song);
           socket.emit("host:song", song);
           io.to(code).emit("room:update", snapshot);
         } catch (error) {
           if (!socket.connected) return;
           console.error("Unable to load multiplayer song:", error);
-          const snapshot = rooms.failSong(code, socket.id);
+          const snapshot = await rooms.failSong(code, socket.id);
           socket.emit("host:song-error", {
             message: "Could not load a song. Check the backend configuration and logs.",
           });
@@ -103,29 +139,29 @@ export const attachMultiplayer = (io) => {
       }
     });
 
-    socket.on("player:buzz", (acknowledge) => {
+    socket.on("player:buzz", async (acknowledge) => {
       try {
         if (socket.data.role !== "player") {
           throw new Error("Join the room as a player before buzzing.");
         }
-        const snapshot = rooms.buzz({
+        const snapshot = await rooms.buzz({
           code: socket.data.roomCode,
           playerId: socket.data.playerId,
           socketId: socket.id,
         });
         respond(acknowledge, { ok: true });
-        publishRoom(snapshot.code);
+        await publishRoom(snapshot.code);
       } catch (error) {
         respondWithError(acknowledge, error);
       }
     });
 
-    socket.on("player:submit-guess", (payload, acknowledge) => {
+    socket.on("player:submit-guess", async (payload, acknowledge) => {
       try {
         if (socket.data.role !== "player") {
           throw new Error("Join the room as a player before answering.");
         }
-        const result = rooms.submitGuess({
+        const result = await rooms.submitGuess({
           code: socket.data.roomCode,
           playerId: socket.data.playerId,
           socketId: socket.id,
@@ -136,19 +172,27 @@ export const attachMultiplayer = (io) => {
           correct: result.correct,
           correctedAnswer: result.correctedAnswer,
         });
-        publishRoom(result.snapshot.code);
+        await publishRoom(result.snapshot.code);
       } catch (error) {
         respondWithError(acknowledge, error);
       }
     });
 
-    socket.on("disconnect", () => {
-      const { updatedRooms, closedRooms } = rooms.disconnect(socket.id);
-      for (const roomCode of updatedRooms) publishRoom(roomCode);
-      for (const roomCode of closedRooms) {
-        io.to(roomCode).emit("room:closed", {
-          message: "The host left the game.",
+    socket.on("disconnect", async () => {
+      try {
+        const { updatedRooms, closedRooms } = await rooms.disconnect({
+          code: socket.data.roomCode,
+          socketId: socket.id,
+          role: socket.data.role,
         });
+        for (const roomCode of updatedRooms) await publishRoom(roomCode);
+        for (const roomCode of closedRooms) {
+          io.to(roomCode).emit("room:closed", {
+            message: "The host left the game.",
+          });
+        }
+      } catch (error) {
+        console.error("Unable to update room after disconnect:", error);
       }
     });
   });

@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { dirname } from "path";
+import { getRedisClient } from "./redisClient.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -10,28 +11,48 @@ const TOKENS_FILE = path.join(__dirname, "../tokens.json");
 
 let accessToken = null;
 let refreshToken = null;
+let tokensLoaded = false;
 
 const REDIRECT_URI = process.env.REDIRECT_URI || "http://127.0.0.1:3001/api/spotify/callback";
 const SCOPES = "playlist-read-private playlist-read-collaborative";
+const REDIS_TOKENS_KEY = "strofi:spotify:tokens";
 
-// Load tokens from file on startup
-const loadTokens = () => {
+const loadTokens = async () => {
+  if (process.env.REDIS_URL) {
+    const redis = await getRedisClient({ required: true });
+    const data = await redis.get(REDIS_TOKENS_KEY);
+    if (data) {
+      ({ accessToken, refreshToken } = JSON.parse(data));
+      console.log("Loaded Spotify tokens from Redis");
+    }
+    tokensLoaded = true;
+    return;
+  }
+  if (tokensLoaded) return;
+
   try {
     if (fs.existsSync(TOKENS_FILE)) {
       const data = JSON.parse(fs.readFileSync(TOKENS_FILE, "utf8"));
       accessToken = data.accessToken;
       refreshToken = data.refreshToken;
       console.log("✅ Loaded saved Spotify tokens");
-      return true;
     }
   } catch (error) {
     console.error("Error loading tokens:", error.message);
   }
-  return false;
+  tokensLoaded = true;
 };
 
-// Save tokens to file
-const saveTokens = () => {
+const saveTokens = async () => {
+  if (process.env.REDIS_URL) {
+    const redis = await getRedisClient({ required: true });
+    await redis.set(
+      REDIS_TOKENS_KEY,
+      JSON.stringify({ accessToken, refreshToken })
+    );
+    return;
+  }
+
   try {
     fs.writeFileSync(
       TOKENS_FILE,
@@ -43,8 +64,10 @@ const saveTokens = () => {
   }
 };
 
-// Load tokens on module initialization
-loadTokens();
+export const isSpotifyAuthenticated = async () => {
+  await loadTokens();
+  return Boolean(accessToken);
+};
 
 export const getAuthUrl = () => {
   const params = new URLSearchParams({
@@ -86,8 +109,8 @@ export const exchangeCodeForToken = async (code) => {
 
     accessToken = res.data.access_token;
     refreshToken = res.data.refresh_token;
-    
-    saveTokens(); // Persist tokens
+
+    await saveTokens();
     
     console.log("✅ User authenticated with Spotify");
     return { accessToken, refreshToken };
@@ -124,7 +147,7 @@ const refreshAccessToken = async () => {
     );
 
     accessToken = res.data.access_token;
-    saveTokens(); // Persist refreshed token
+    await saveTokens();
     
     console.log("🔄 Access token refreshed");
     return accessToken;
@@ -135,6 +158,7 @@ const refreshAccessToken = async () => {
 };
 
 export const getPlaylistTracks = async (playlistId) => {
+  await loadTokens();
   if (!accessToken) {
     throw new Error("Not authenticated. Please login at /api/spotify/login");
   }

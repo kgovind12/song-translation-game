@@ -37,6 +37,8 @@ export interface SocketReply {
   error?: string;
   snapshot?: RoomSnapshot;
   playerId?: string;
+  hostToken?: string;
+  song?: SongData | null;
   correct?: boolean;
   correctedAnswer?: string;
 }

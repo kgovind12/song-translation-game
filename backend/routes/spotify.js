@@ -1,5 +1,9 @@
 import express from "express";
-import { getAuthUrl, exchangeCodeForToken } from "../services/spotify.js";
+import {
+  getAuthUrl,
+  exchangeCodeForToken,
+  isSpotifyAuthenticated,
+} from "../services/spotify.js";
 
 const router = express.Router();
 
@@ -43,8 +47,8 @@ router.get("/callback", async (req, res) => {
 });
 
 // Check auth status
-router.get("/status", (req, res) => {
-  res.json({ authenticated: !!accessToken });
+router.get("/status", async (req, res) => {
+  res.json({ authenticated: await isSpotifyAuthenticated() });
 });
 
 export default router;

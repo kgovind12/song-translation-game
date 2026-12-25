@@ -12,6 +12,8 @@ interface MultiplayerPlayerProps {
   onBack: () => void;
 }
 
+const PLAYER_SESSION_KEY = "strofi:player-session";
+
 export default function MultiplayerPlayer({
   initialRoomCode,
   onBack,
@@ -31,7 +33,38 @@ export default function MultiplayerPlayer({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    const socket = io(getApiBaseUrl());
+    roomCodeRef.current = initialRoomCode;
+    nameRef.current = "";
+    playerIdRef.current = null;
+    const savedSession = window.localStorage.getItem(PLAYER_SESSION_KEY);
+    if (savedSession) {
+      try {
+        const session = JSON.parse(savedSession) as {
+          code?: string;
+          name?: string;
+          playerId?: string;
+        };
+        if (
+          session.code &&
+          session.name &&
+          session.playerId &&
+          (!initialRoomCode || session.code === initialRoomCode)
+        ) {
+          roomCodeRef.current = session.code;
+          nameRef.current = session.name;
+          playerIdRef.current = session.playerId;
+        } else {
+          window.localStorage.removeItem(PLAYER_SESSION_KEY);
+        }
+      } catch {
+        window.localStorage.removeItem(PLAYER_SESSION_KEY);
+      }
+    }
+
+    const socket = io(getApiBaseUrl(), {
+      path: "/api/socket-io/socket.io",
+      transports: ["websocket"],
+    });
     socketRef.current = socket;
 
     socket.on("connect", () => {
@@ -49,7 +82,13 @@ export default function MultiplayerPlayer({
           (reply: SocketReply) => {
             if (reply.ok && reply.snapshot) {
               setRoom(reply.snapshot);
+              setPlayerId(savedPlayerId);
+              setName(nameRef.current);
             } else if (reply.error) {
+              window.localStorage.removeItem(PLAYER_SESSION_KEY);
+              playerIdRef.current = null;
+              setPlayerId(null);
+              setRoom(null);
               setMessage(reply.error);
             }
           }
@@ -95,6 +134,7 @@ export default function MultiplayerPlayer({
       setRoom(null);
       setPlayerId(null);
       playerIdRef.current = null;
+      window.localStorage.removeItem(PLAYER_SESSION_KEY);
       setMessage(roomMessage);
     });
 
@@ -102,7 +142,7 @@ export default function MultiplayerPlayer({
       socket.disconnect();
       socketRef.current = null;
     };
-  }, []);
+  }, [initialRoomCode]);
 
   const joinRoom = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -119,6 +159,10 @@ export default function MultiplayerPlayer({
         setRoom(reply.snapshot);
         setPlayerId(reply.playerId);
         playerIdRef.current = reply.playerId;
+        window.localStorage.setItem(
+          PLAYER_SESSION_KEY,
+          JSON.stringify({ code: roomCode, name, playerId: reply.playerId })
+        );
       }
     );
   };
