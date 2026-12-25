@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { getApiBaseUrl } from "./api";
 import { playBuzzerSound, unlockBuzzerAudio } from "./buzzerAudio";
+import DeveloperNotes from "./DeveloperNotes";
 import { cancelSpeech, createLyricsUtterance } from "./speech";
 import type {
   RoomSnapshot,
@@ -217,6 +218,9 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
 
   return (
     <main className="min-h-screen bg-[#0f0f0f] px-4 py-10 text-white">
+      <div className="fixed right-4 top-4 z-40">
+        <DeveloperNotes />
+      </div>
       <div className="mx-auto max-w-3xl">
         <button
           onClick={onBack}
@@ -225,10 +229,10 @@ export default function MultiplayerHost({ onBack }: MultiplayerHostProps) {
           ← Game modes
         </button>
         <header className="mb-8 text-center">
-          <h1 className="mb-2 text-4xl font-bold">Host a multiplayer game</h1>
+          <h1 className="mb-2 text-4xl font-bold">Strofi 🎵</h1>
           <p className="text-gray-400">
-            Share a room code, start when everyone has joined, and let players
-            buzz in from their phones.
+            Host a room, share its code, and let players buzz in from their
+            phones.
           </p>
         </header>
 

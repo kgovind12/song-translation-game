@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { getApiBaseUrl } from "./api";
 import { playBuzzerSound, unlockBuzzerAudio } from "./buzzerAudio";
+import DeveloperNotes from "./DeveloperNotes";
 import type { RoomSnapshot, SocketReply } from "./multiplayerTypes";
 
 interface MultiplayerPlayerProps {
@@ -163,6 +164,9 @@ export default function MultiplayerPlayer({
 
   return (
     <main className="min-h-[100svh] bg-[#0f0f0f] px-4 py-6 text-white">
+      <div className="fixed right-4 top-4 z-40">
+        <DeveloperNotes />
+      </div>
       <div className="mx-auto flex min-h-[calc(100svh-3rem)] max-w-lg flex-col">
         <button
           onClick={onBack}
@@ -173,9 +177,9 @@ export default function MultiplayerPlayer({
 
         {!room ? (
           <section className="my-auto rounded-2xl border border-gray-800 bg-[#1a1a1a] p-6">
-            <h1 className="mb-2 text-3xl font-bold">Join a game</h1>
+            <h1 className="mb-2 text-3xl font-bold">Strofi 🎵</h1>
             <p className="mb-6 text-gray-400">
-              Enter the room code from the host’s screen.
+              Enter the room code and your name to join the game.
             </p>
             <form onSubmit={joinRoom} className="space-y-4">
               <label className="block text-sm text-gray-400">
@@ -226,6 +230,7 @@ export default function MultiplayerPlayer({
         ) : (
           <section className="my-auto">
             <div className="mb-5 text-center">
+              <p className="text-sm font-semibold text-gray-400">Strofi 🎵</p>
               <p className="text-sm text-gray-400">Room {room.code}</p>
               <h1 className="mt-1 text-3xl font-bold">
                 {player?.name || name}
