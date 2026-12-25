@@ -18,6 +18,53 @@ const normalizeAnswer = (value) =>
     .trim()
     .replace(/\s+/g, " ");
 
+const spellingDistance = (left, right, limit) => {
+  const leftChars = [...left];
+  const rightChars = [...right];
+  if (Math.abs(leftChars.length - rightChars.length) > limit) return limit + 1;
+
+  let previousRow = Array.from(
+    { length: rightChars.length + 1 },
+    (_, index) => index
+  );
+  let previousPreviousRow;
+  for (let row = 1; row <= leftChars.length; row += 1) {
+    const currentRow = [row];
+    let rowMinimum = row;
+    for (let column = 1; column <= rightChars.length; column += 1) {
+      currentRow[column] = Math.min(
+        previousRow[column] + 1,
+        currentRow[column - 1] + 1,
+        previousRow[column - 1] +
+          (leftChars[row - 1] === rightChars[column - 1] ? 0 : 1)
+      );
+      if (
+        row > 1 &&
+        column > 1 &&
+        leftChars[row - 1] === rightChars[column - 2] &&
+        leftChars[row - 2] === rightChars[column - 1]
+      ) {
+        currentRow[column] = Math.min(
+          currentRow[column],
+          previousPreviousRow[column - 2] + 1
+        );
+      }
+      rowMinimum = Math.min(rowMinimum, currentRow[column]);
+    }
+    if (rowMinimum > limit) return limit + 1;
+    previousPreviousRow = previousRow;
+    previousRow = currentRow;
+  }
+  return previousRow[rightChars.length];
+};
+
+const allowedSpellingDistance = (answer) => {
+  if (answer.length < 4) return 0;
+  if (answer.length < 10) return 1;
+  if (answer.length < 18) return 2;
+  return 3;
+};
+
 export class GameRooms {
   rooms = new Map();
 
@@ -185,10 +232,34 @@ export class GameRooms {
     }
 
     const player = room.players.find((item) => item.id === playerId);
-    const isCorrect =
-      normalizedGuess === normalizeAnswer(room.round.track) ||
-      normalizedGuess ===
-        normalizeAnswer(`${room.round.artist} ${room.round.track}`);
+    const answerOptions = [
+      {
+        normalized: normalizeAnswer(room.round.track),
+        display: room.round.track,
+      },
+      {
+        normalized: normalizeAnswer(
+          `${room.round.artist} ${room.round.track}`
+        ),
+        display: `${room.round.artist} - ${room.round.track}`,
+      },
+    ];
+    const exactAnswer = answerOptions.find(
+      (answer) => normalizedGuess === answer.normalized
+    );
+    const correctedAnswer = exactAnswer
+      ? null
+      : answerOptions.find((answer) => {
+          const maxDistance = allowedSpellingDistance(answer.normalized);
+          if (maxDistance === 0) return false;
+          const distance = spellingDistance(
+            normalizedGuess,
+            answer.normalized,
+            maxDistance
+          );
+          return distance > 0 && distance <= maxDistance;
+        });
+    const isCorrect = Boolean(exactAnswer || correctedAnswer);
 
     if (!isCorrect) {
       room.round.status = "ready";
@@ -200,7 +271,11 @@ export class GameRooms {
     room.round.status = "solved";
     room.round.solvedByPlayerId = playerId;
     room.round.buzzedPlayerId = null;
-    return { correct: true, snapshot: this.snapshot(room.code) };
+    return {
+      correct: true,
+      correctedAnswer: correctedAnswer?.display,
+      snapshot: this.snapshot(room.code),
+    };
   }
 
   disconnect(socketId) {

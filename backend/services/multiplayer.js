@@ -131,7 +131,11 @@ export const attachMultiplayer = (io) => {
           socketId: socket.id,
           guess: payload?.guess,
         });
-        respond(acknowledge, { ok: true, correct: result.correct });
+        respond(acknowledge, {
+          ok: true,
+          correct: result.correct,
+          correctedAnswer: result.correctedAnswer,
+        });
         publishRoom(result.snapshot.code);
       } catch (error) {
         respondWithError(acknowledge, error);

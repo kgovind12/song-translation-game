@@ -147,7 +147,11 @@ export default function MultiplayerPlayer({
         if (!reply.ok) {
           setMessage(reply.error || "Could not submit that answer.");
         } else if (reply.correct) {
-          setMessage("Correct! You got the point!");
+          setMessage(
+            reply.correctedAnswer
+              ? `Correct! We corrected it to "${reply.correctedAnswer}"—you got the point!`
+              : "Correct! You got the point!"
+          );
         } else {
           setMessage("Not quite. The buzzer is open again!");
         }

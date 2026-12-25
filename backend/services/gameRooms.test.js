@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GameRooms } from "./gameRooms.js";
 
-const createPlayingRoom = (rooms) => {
+const createPlayingRoom = (rooms, track = "Example Song") => {
   const hostSocketId = "host-socket";
   const host = rooms.create(hostSocketId);
   const player = rooms.join({
@@ -22,7 +22,7 @@ const createPlayingRoom = (rooms) => {
   });
   rooms.setSong(host.code, hostSocketId, {
     artist: "Example Artist",
-    track: "Example Song",
+    track,
     translated: "Translated lyrics",
   });
 
@@ -69,6 +69,55 @@ test("a wrong guess releases the buzzer and a correct guess ends the round", () 
   assert.equal(correctGuess.correct, true);
   assert.equal(correctGuess.snapshot.round.status, "solved");
   assert.equal(correctGuess.snapshot.players[0].score, 1);
+});
+
+test("a small spelling mistake is corrected and earns the point", () => {
+  const rooms = new GameRooms();
+  const { code, playerId } = createPlayingRoom(rooms);
+
+  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const result = rooms.submitGuess({
+    code,
+    playerId,
+    socketId: "player-one-socket",
+    guess: "Exampl Song",
+  });
+
+  assert.equal(result.correct, true);
+  assert.equal(result.correctedAnswer, "Example Song");
+  assert.equal(result.snapshot.players[0].score, 1);
+});
+
+test("a typo in a very short title is not accepted", () => {
+  const rooms = new GameRooms();
+  const { code, playerId } = createPlayingRoom(rooms, "Cat");
+
+  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const result = rooms.submitGuess({
+    code,
+    playerId,
+    socketId: "player-one-socket",
+    guess: "Cot",
+  });
+
+  assert.equal(result.correct, false);
+  assert.equal(result.snapshot.players[0].score, 0);
+});
+
+test("an adjacent letter swap is treated as a spelling mistake", () => {
+  const rooms = new GameRooms();
+  const { code, playerId } = createPlayingRoom(rooms, "Song");
+
+  rooms.buzz({ code, playerId, socketId: "player-one-socket" });
+  const result = rooms.submitGuess({
+    code,
+    playerId,
+    socketId: "player-one-socket",
+    guess: "Snog",
+  });
+
+  assert.equal(result.correct, true);
+  assert.equal(result.correctedAnswer, "Song");
 });
 
 test("the public room snapshot does not contain the answer or lyrics", () => {

@@ -38,4 +38,5 @@ export interface SocketReply {
   snapshot?: RoomSnapshot;
   playerId?: string;
   correct?: boolean;
+  correctedAnswer?: string;
 }
