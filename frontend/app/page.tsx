@@ -1,6 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import MultiplayerHost from "./MultiplayerHost";
+import MultiplayerPlayer from "./MultiplayerPlayer";
+import { getApiBaseUrl } from "./api";
+import { cancelSpeech, createLyricsUtterance } from "./speech";
 
 interface SongData {
   artist: string;
@@ -29,6 +33,10 @@ const DEVELOPER_NOTES = {
 };
 
 export default function Home() {
+  const [screen, setScreen] = useState<"home" | "host" | "player" | "solo">(
+    "home"
+  );
+  const [joinCode, setJoinCode] = useState("");
   const [fromLang, setFromLang] = useState("hi");
   const [toLang, setToLang] = useState("en");
   const [guess, setGuess] = useState("");
@@ -44,6 +52,17 @@ export default function Home() {
   const [isShaking, setIsShaking] = useState(false);
   const [guessResult, setGuessResult] = useState<"correct" | "wrong" | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [songTargetLang, setSongTargetLang] = useState("en");
+  const [speechError, setSpeechError] = useState("");
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const roomCode = params.get("room");
+    if (roomCode) {
+      setJoinCode(roomCode.toUpperCase());
+      setScreen("player");
+    }
+  }, []);
 
   const languages = [
     { code: "en", name: "English" },
@@ -63,7 +82,7 @@ export default function Home() {
     if (!feedbackMessage.trim()) return;
     
     setFeedbackLoading(true);
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:3001';
+    const apiUrl = getApiBaseUrl();
     
     try {
       const response = await fetch(`${apiUrl}/api/feedback`, {
@@ -84,7 +103,7 @@ export default function Home() {
         setShowFeedback(false);
         setFeedbackSubmitted(false);
       }, 3000);
-    } catch (err) {
+    } catch {
       alert('Failed to send feedback. Please try again.');
     } finally {
       setFeedbackLoading(false);
@@ -101,9 +120,12 @@ export default function Home() {
     setError("");
     setSongData(null);
     setGuess("");
+    setSpeechError("");
+    cancelSpeech();
+    setIsSpeaking(false);
     setVisibleStanzas(1); // Reset to show only first stanza
 
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:3001';
+    const apiUrl = getApiBaseUrl();
 
     try {
       const response = await fetch(
@@ -116,15 +138,12 @@ export default function Home() {
 
       const data = await response.json();
       setSongData(data);
+      setSongTargetLang(toLang);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setLoading(false);
     }
-  };
-
-  const showMoreStanzas = () => {
-    setVisibleStanzas((prev) => prev + 1);
   };
 
   // Split lyrics into sections of 4 lines each
@@ -179,36 +198,124 @@ export default function Home() {
     }
   };
 
-  const handleSpeakLyrics = () => {
+  const handleSpeakLyrics = (paragraph?: string) => {
     if (!songData) return;
 
-    // Stop any ongoing speech
-    if (isSpeaking) {
-      window.speechSynthesis.cancel();
+    if (isSpeaking && !paragraph) {
+      cancelSpeech();
       setIsSpeaking(false);
       return;
     }
 
-    // Get visible lyrics
-    const visibleLyrics = getStanzas(songData.translated)
-      .slice(0, visibleStanzas)
-      .join(' ');
+    if (
+      typeof window.speechSynthesis === "undefined" ||
+      typeof SpeechSynthesisUtterance === "undefined"
+    ) {
+      setSpeechError("Read aloud is not supported by this browser.");
+      return;
+    }
 
-    // Create speech utterance
-    const utterance = new SpeechSynthesisUtterance(visibleLyrics);
-    
+    const currentParagraph =
+      paragraph ||
+      getStanzas(songData.translated)[visibleStanzas - 1];
+    if (!currentParagraph) return;
+
+    cancelSpeech();
+    setSpeechError("");
+    const utterance = createLyricsUtterance(currentParagraph, songTargetLang);
     utterance.onstart = () => setIsSpeaking(true);
     utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
+    utterance.onerror = (event) => {
+      setIsSpeaking(false);
+      if (event.error !== "canceled" && event.error !== "interrupted") {
+        setSpeechError("Could not read the lyrics aloud. Please try again.");
+      }
+    };
 
     // Speak
     window.speechSynthesis.speak(utterance);
   };
 
+  const showMoreStanzas = () => {
+    if (!songData) return;
+    const nextParagraph = getStanzas(songData.translated)[visibleStanzas];
+    if (!nextParagraph) return;
+
+    setVisibleStanzas((previous) => previous + 1);
+    handleSpeakLyrics(nextParagraph);
+  };
+
+  const returnToModes = () => {
+    setScreen("home");
+    setJoinCode("");
+    window.history.replaceState(null, "", window.location.pathname);
+  };
+
+  if (screen === "host") {
+    return <MultiplayerHost onBack={returnToModes} />;
+  }
+
+  if (screen === "player") {
+    return (
+      <MultiplayerPlayer
+        initialRoomCode={joinCode}
+        onBack={returnToModes}
+      />
+    );
+  }
+
+  if (screen === "home") {
+    return (
+      <main className="flex min-h-screen items-center bg-[#0f0f0f] px-4 py-10 text-white">
+        <div className="mx-auto w-full max-w-2xl text-center">
+          <h1 className="mb-3 text-4xl font-bold md:text-5xl">
+            Welcome to Strofi 🎵
+          </h1>
+          <p className="mb-8 text-lg text-gray-400">
+            Guess the original song from its translated lyrics. Play solo or
+            compete with friends in a room.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <button
+              onClick={() => setScreen("host")}
+              className="rounded-2xl border border-[#D75910] bg-[#D75910] p-6 text-left transition-colors hover:bg-[#D66C25]"
+            >
+              <span className="block text-xl font-bold">Host a game</span>
+              <span className="mt-2 block text-sm text-white/80">
+                Create a room and show lyrics on this screen.
+              </span>
+            </button>
+            <button
+              onClick={() => setScreen("player")}
+              className="rounded-2xl border border-gray-700 bg-[#1a1a1a] p-6 text-left transition-colors hover:border-gray-500"
+            >
+              <span className="block text-xl font-bold">Join a game</span>
+              <span className="mt-2 block text-sm text-gray-400">
+                Enter a room code and use your phone as a buzzer.
+              </span>
+            </button>
+          </div>
+          <button
+            onClick={() => setScreen("solo")}
+            className="mt-6 text-sm font-medium text-[#FF9858] underline"
+          >
+            Play solo instead
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#0f0f0f] text-white px-4 py-10">
       {/* Top Right Buttons */}
       <div className="fixed top-4 right-4 flex gap-4 z-10">
+        <button
+          onClick={returnToModes}
+          className="text-gray-400 hover:text-white text-sm font-medium transition-colors cursor-pointer"
+        >
+          Game modes
+        </button>
         <button
           onClick={() => setShowFeedback(true)}
           className="text-gray-400 hover:text-white text-sm font-medium transition-colors cursor-pointer"
@@ -309,7 +416,7 @@ export default function Home() {
         <div className="bg-[#1a1a1a] rounded-2xl p-6 border border-gray-800 mb-8 min-h-[200px] relative">
           {songData && (
             <button
-              onClick={handleSpeakLyrics}
+              onClick={() => handleSpeakLyrics()}
               className="absolute top-4 right-4 text-gray-400 hover:text-[#D75910] transition-colors cursor-pointer text-xl"
               title={isSpeaking ? "Stop speaking" : "Read lyrics aloud"}
             >
@@ -331,7 +438,7 @@ export default function Home() {
               {visibleStanzas < getStanzas(songData.translated).length && (
                 <button
                   onClick={showMoreStanzas}
-                  className="mt-4 text-[#D75910] hover:text-[#FF9858] text-sm font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                  className="mt-4 flex items-center gap-1 text-sm font-medium text-[#D75910] transition-colors hover:text-[#FF9858]"
                 >
                   Show more ↓
                 </button>
@@ -346,6 +453,11 @@ export default function Home() {
           ) : (
             <p className="text-gray-400">
               Translated lyrics will appear here...
+            </p>
+          )}
+          {speechError && (
+            <p className="mt-3 text-sm text-red-300" role="status">
+              {speechError}
             </p>
           )}
         </div>
@@ -472,7 +584,7 @@ export default function Home() {
             ) : (
               <>
                 <p className="text-gray-300 mb-4">
-                  I'd love to hear your thoughts, suggestions, or bug reports. Your feedback helps me make Strofi better for everyone!
+                  I&apos;d love to hear your thoughts, suggestions, or bug reports. Your feedback helps me make Strofi better for everyone!
                 </p>
                 
                 <textarea

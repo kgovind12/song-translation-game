@@ -16,49 +16,55 @@ const playlists = {
   ta: "21LU3jxAcBvTNHR5LT90rh", // Tamil
 };
 
-router.get("/", async (req, res) => {
-  const { lang = "hi", target = "en" } = req.query;
-  
+export const getTranslatedSong = async (lang = "hi", target = "en") => {
+  if (!playlists[lang] || !playlists[target]) {
+    throw new Error("Unsupported language selection.");
+  }
+
   console.log("=== SONG REQUEST RECEIVED ===");
   console.log("Lang:", lang);
   console.log("Target:", target);
   console.log("Playlist ID:", playlists[lang]);
 
+  const tracks = await getPlaylistTracks(playlists[lang]);
+
+  // Try multiple songs until we find one with lyrics
+  for (let i = 0; i < 5; i++) {
+    const random = tracks[Math.floor(Math.random() * tracks.length)];
+
+    console.log("Trying:", random);
+
+    const lyrics =
+      (await getLyricsFromLRCLIB(random.artist, random.track)) ||
+      (await getLyricsFromOVH(random.artist, random.track));
+
+    if (!lyrics) continue;
+
+    const translated = await translateLyrics(lyrics, lang, target);
+
+    return {
+      artist: random.artist,
+      track: random.track,
+      translated,
+    };
+  }
+
+  throw new Error("No songs with lyrics found.");
+};
+
+router.get("/", async (req, res) => {
+  const { lang = "hi", target = "en" } = req.query;
+
   try {
-    const tracks = await getPlaylistTracks(playlists[lang]);
-
-    // Try multiple songs until we find one with lyrics
-    for (let i = 0; i < 5; i++) {
-      const random =
-        tracks[Math.floor(Math.random() * tracks.length)];
-
-      console.log("Trying:", random);
-
-      let lyrics =
-        (await getLyricsFromLRCLIB(random.artist, random.track)) ||
-        (await getLyricsFromOVH(random.artist, random.track));
-
-      if (!lyrics) continue;
-
-      const translated = await translateLyrics(
-        lyrics,
-        lang,
-        target
-      );
-
-      return res.json({
-        artist: random.artist,
-        track: random.track,
-        translated,
-      });
-    }
-
-    res.status(404).json({ error: "No songs with lyrics found" });
+    const song = await getTranslatedSong(lang, target);
+    res.json(song);
   } catch (err) {
     console.error("ERROR:", err);
     console.error("Error message:", err.message);
     console.error("Error stack:", err.stack);
-    res.status(500).json({ error: "Something failed" });
+    res.status(err.message === "No songs with lyrics found." ? 404 : 500).json({
+      error: err.message,
+    });
   }
 });
 
